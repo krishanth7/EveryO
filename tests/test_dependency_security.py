@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import datetime
 import json
+import subprocess
 from pathlib import Path
 
+import pytest
+
+from everyo.security import vulnerability
 from everyo.security.vulnerability import (
     VulnerabilityException,
     parse_pip_audit_json,
@@ -189,10 +193,6 @@ def test_run_pip_audit_mock_mode(tmp_path: Path):
     assert out_file.exists()
 
 def test_pip_audit_tool_error_fails_closed(monkeypatch):
-    import subprocess
-    import pytest
-    from everyo.security import vulnerability
-
     def fake_run(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 2, stdout="", stderr="OSV service unavailable")
 
@@ -202,10 +202,6 @@ def test_pip_audit_tool_error_fails_closed(monkeypatch):
 
 
 def test_pip_audit_missing_json_fails_closed(monkeypatch):
-    import subprocess
-    import pytest
-    from everyo.security import vulnerability
-
     def fake_run(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 0, stdout="", stderr="")
 
@@ -215,6 +211,5 @@ def test_pip_audit_missing_json_fails_closed(monkeypatch):
 
 
 def test_malformed_pip_audit_schema_rejected():
-    import pytest
     with pytest.raises(ValueError, match="dependencies array"):
         parse_pip_audit_json({"dependencies": None})
