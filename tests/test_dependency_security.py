@@ -187,3 +187,34 @@ def test_run_pip_audit_mock_mode(tmp_path: Path):
     )
     assert report.passed is True
     assert out_file.exists()
+
+def test_pip_audit_tool_error_fails_closed(monkeypatch):
+    import subprocess
+    import pytest
+    from everyo.security import vulnerability
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 2, stdout="", stderr="OSV service unavailable")
+
+    monkeypatch.setattr(vulnerability.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="exit code 2"):
+        vulnerability.run_pip_audit()
+
+
+def test_pip_audit_missing_json_fails_closed(monkeypatch):
+    import subprocess
+    import pytest
+    from everyo.security import vulnerability
+
+    def fake_run(*args, **kwargs):
+        return subprocess.CompletedProcess(args[0], 0, stdout="", stderr="")
+
+    monkeypatch.setattr(vulnerability.subprocess, "run", fake_run)
+    with pytest.raises(RuntimeError, match="no JSON output"):
+        vulnerability.run_pip_audit()
+
+
+def test_malformed_pip_audit_schema_rejected():
+    import pytest
+    with pytest.raises(ValueError, match="dependencies array"):
+        parse_pip_audit_json({"dependencies": None})
