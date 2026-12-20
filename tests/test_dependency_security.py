@@ -192,6 +192,7 @@ def test_run_pip_audit_mock_mode(tmp_path: Path):
     assert report.passed is True
     assert out_file.exists()
 
+
 def test_pip_audit_tool_error_fails_closed(monkeypatch):
     def fake_run(*args, **kwargs):
         return subprocess.CompletedProcess(args[0], 2, stdout="", stderr="OSV service unavailable")
