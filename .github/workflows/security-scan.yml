@@ -33,7 +33,7 @@ jobs:
           python -m pip install -e ".[dev,signing,security]"
 
       - name: Run dependency vulnerability audit
-        run: python scripts/run_vulnerability_audit.py --severity-threshold high --output vulnerability-report.json
+        run: python scripts/run_vulnerability_audit.py --severity-threshold high --exceptions-file .github/vulnerability-exceptions.json --output vulnerability-report.json
 
       - name: Generate CycloneDX SBOM
         run: python scripts/generate_sbom.py --format cyclonedx --output cyclonedx-sbom.json
@@ -79,7 +79,7 @@ jobs:
           python -m pip install -e ".[dev,signing,security,${{ matrix.extra }}]"
 
       - name: Audit complete installed environment
-        run: python scripts/run_vulnerability_audit.py --severity-threshold high --output vulnerability-report-${{ matrix.extra }}.json
+        run: python scripts/run_vulnerability_audit.py --severity-threshold high --exceptions-file .github/vulnerability-exceptions.json --output vulnerability-report-${{ matrix.extra }}.json
 
       - name: Upload optional dependency audit report
         if: always()
