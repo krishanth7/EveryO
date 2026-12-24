@@ -131,35 +131,49 @@ def _handler_factory() -> type[BaseHTTPRequestHandler]:
                 elif not self.server.slots.acquire(blocking=False):
                     self._reply(503, {"error": "busy"})
                 else:
+                    slot_released = False
+
+                    def release_slot() -> None:
+                        nonlocal slot_released
+                        if not slot_released:
+                            slot_released = True
+                            self.server.slots.release()
+
                     try:
-                        failed = not self._predict()
+                        failed = not self._predict(release_slot)
                     finally:
-                        self.server.slots.release()
+                        release_slot()
             finally:
                 self.server.metrics.record(failed=failed, duration=time.monotonic() - start)
 
-        def _predict(self) -> bool:
+        def _predict(self, release_slot: Any) -> bool:
             try:
                 length = int(self.headers.get("Content-Length", "-1"))
                 if length <= 0 or length > self.server.max_body_bytes:
-                    self._reply(413, {"error": "request_size_invalid"})
-                    return False
-                if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
-                    self._reply(415, {"error": "expected_json"})
-                    return False
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                if not isinstance(payload, dict) or set(payload) != {"inputs"}:
-                    raise ValueError("expected a JSON object containing only inputs")
-                scores = self.server.runtime.predict_batched(np.asarray(payload["inputs"]))
-                self._reply(200, {"outputs": scores.tolist(), "count": len(scores)})
-                return True
+                    status, body = 413, {"error": "request_size_invalid"}
+                elif (
+                    self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json"
+                ):
+                    status, body = 415, {"error": "expected_json"}
+                else:
+                    payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if not isinstance(payload, dict) or set(payload) != {"inputs"}:
+                        raise ValueError("expected a JSON object containing only inputs")
+                    scores = self.server.runtime.predict_batched(np.asarray(payload["inputs"]))
+                    status, body = 200, {"outputs": scores.tolist(), "count": len(scores)}
             except (socket.timeout, TimeoutError):
-                self._reply(408, {"error": "request_timeout"})
+                status, body = 408, {"error": "request_timeout"}
             except (ValueError, TypeError, UnicodeDecodeError, OverflowError):
-                self._reply(400, {"error": "invalid_input"})
+                status, body = 400, {"error": "invalid_input"}
             except Exception:
                 # Internal error details must never reach an HTTP client.
-                self._reply(500, {"error": "inference_failed"})
-            return False
+                status, body = 500, {"error": "inference_failed"}
+            finally:
+                # Release the concurrency slot before bytes hit the socket so a client
+                # sending its next request immediately after reading the response cannot
+                # race with post-write teardown and observe a spurious HTTP 503.
+                release_slot()
+            self._reply(status, body)
+            return status == 200
 
     return Handler

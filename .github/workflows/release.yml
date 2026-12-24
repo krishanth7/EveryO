@@ -75,7 +75,7 @@ jobs:
           python -m pip install -e ".[dev,signing,security]"
 
       - name: Dependency vulnerability scan
-        run: python scripts/run_vulnerability_audit.py --severity-threshold high --output release-vuln-report.json
+        run: python scripts/run_vulnerability_audit.py --severity-threshold high --exceptions-file .github/vulnerability-exceptions.json --output release-vuln-report.json
 
       - name: Run security test suite
         run: python -m pytest tests/test_production_security_qualification.py tests/test_dependency_security.py tests/test_sbom_qualification.py -q

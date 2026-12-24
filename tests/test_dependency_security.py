@@ -214,3 +214,168 @@ def test_pip_audit_missing_json_fails_closed(monkeypatch):
 def test_malformed_pip_audit_schema_rejected():
     with pytest.raises(ValueError, match="dependencies array"):
         parse_pip_audit_json({"dependencies": None})
+
+
+def test_null_severity_and_fix_versions_handled_safely():
+    sample_json = {
+        "dependencies": [
+            {
+                "name": "pillow",
+                "version": "13.0.0",
+                "vulns": [
+                    {
+                        "id": "CVE-2026-137940",
+                        "severity": None,
+                        "description": None,
+                        "fix_versions": None,
+                    }
+                ],
+            }
+        ],
+    }
+    report = parse_pip_audit_json(sample_json, severity_threshold="high")
+    assert report.passed is False
+    assert report.unknown_count == 1
+    assert report.to_dict()["counts"]["unknown"] == 1
+    assert report.violations[0].severity == "unknown"
+    assert report.violations[0].fix_versions == []
+    assert report.violations[0].description == ""
+
+
+def test_invalid_severity_threshold_rejected():
+    with pytest.raises(ValueError, match="Unsupported severity threshold"):
+        parse_pip_audit_json({"dependencies": []}, severity_threshold="severe")
+
+
+def test_invalid_fix_versions_type_rejected():
+    sample_json = {
+        "dependencies": [
+            {
+                "name": "pkg",
+                "version": "1.0.0",
+                "vulns": [{"id": "CVE-2026-1", "severity": "high", "fix_versions": "1.0.1"}],
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="fix_versions"):
+        parse_pip_audit_json(sample_json)
+
+
+def test_exception_validation_rejects_empty_and_bad_date():
+    with pytest.raises(ValueError, match="non-empty string"):
+        VulnerabilityException(
+            vuln_id="CVE-2026-1",
+            package="pkg",
+            justification="   ",
+            expires="2027-01-22",
+            reviewer="krishanth7",
+        )
+    with pytest.raises(ValueError, match="Invalid expiration date"):
+        VulnerabilityException(
+            vuln_id="CVE-2026-1",
+            package="pkg",
+            justification="Approved temporarily",
+            expires="not-a-date",
+            reviewer="krishanth7",
+        )
+
+
+def test_save_json_ends_with_newline(tmp_path: Path):
+    report = parse_pip_audit_json({"dependencies": []}, severity_threshold="high")
+    out_file = tmp_path / "audit.json"
+    report.save_json(out_file)
+    assert out_file.read_text(encoding="utf-8").endswith("\n")
+
+
+def _load_audit_cli():
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "run_vulnerability_audit.py"
+    spec = importlib.util.spec_from_file_location("run_vulnerability_audit", script_path)
+    assert spec is not None and spec.loader is not None
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    return cli
+
+
+def test_cli_load_exceptions_repository_file():
+    cli = _load_audit_cli()
+    exc_file = Path(__file__).resolve().parent.parent / ".github" / "vulnerability-exceptions.json"
+    exceptions = cli.load_exceptions(str(exc_file))
+    assert len(exceptions) >= 1
+    assert all(isinstance(exc, VulnerabilityException) for exc in exceptions)
+
+
+def test_cli_load_exceptions_fails_closed(tmp_path: Path):
+    cli = _load_audit_cli()
+
+    with pytest.raises(FileNotFoundError, match="not found"):
+        cli.load_exceptions(str(tmp_path / "missing.json"))
+
+    bad_root = tmp_path / "bad_root.json"
+    bad_root.write_text("[]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON object"):
+        cli.load_exceptions(str(bad_root))
+
+    bad_entry = tmp_path / "bad_entry.json"
+    bad_entry.write_text(
+        json.dumps({"exceptions": [{"id": "CVE-2026-1", "package": "pkg"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing required non-empty string field"):
+        cli.load_exceptions(str(bad_entry))
+
+
+def test_cli_main_returns_error_for_missing_exceptions_file(tmp_path: Path, capsys):
+    cli = _load_audit_cli()
+    rc = cli.main(["--exceptions-file", str(tmp_path / "does-not-exist.json")])
+    assert rc == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_cli_main_logs_suppressed_and_expiring_exceptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    cli = _load_audit_cli()
+    soon = (
+        datetime.datetime.now(datetime.timezone.utc).date() + datetime.timedelta(days=5)
+    ).isoformat()
+    exc_file = tmp_path / "exceptions.json"
+    exc_file.write_text(
+        json.dumps(
+            {
+                "exceptions": [
+                    {
+                        "id": "CVE-2026-137940",
+                        "package": "pillow",
+                        "justification": "Temporary exception pending upstream patch.",
+                        "expires": soon,
+                        "reviewer": "krishanth7",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mock_output = {
+        "dependencies": [
+            {
+                "name": "pillow",
+                "version": "13.0.0",
+                "vulns": [{"id": "CVE-2026-137940", "severity": None, "fix_versions": []}],
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        vulnerability,
+        "run_pip_audit",
+        lambda **kwargs: run_pip_audit(mock_json=mock_output, **kwargs),
+    )
+
+    rc = cli.main(["--exceptions-file", str(exc_file)])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "Suppressed vulnerabilities under active exceptions:" in captured.out
+    assert "CVE-2026-137940 (pillow 13.0.0)" in captured.out
+    assert "expires in 5 day(s)" in captured.err
