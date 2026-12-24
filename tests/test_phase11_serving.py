@@ -82,3 +82,84 @@ def test_metrics_thread_safe():
     result = stats.snapshot()
     assert result["requests"] == 2 and result["errors"] == 1
     assert np.isclose(result["total_latency_seconds"], 0.3)
+
+
+def test_slot_released_before_response_prevents_spurious_503():
+    import time
+
+    from everyo.performance_qualification import PerformanceProfile, benchmark_serving_performance
+
+    runtime = CPUInferenceRuntime(Linear(4, 2, seed=1))
+    with CPUModelServer(runtime, api_token="stress-token", max_concurrent=4) as server:
+        original_reply = server.RequestHandlerClass._reply
+
+        def delayed_post_write_reply(self, status, payload):
+            original_reply(self, status, payload)
+            if status == 200:
+                # Simulate the OS preempting the server worker right after writing the
+                # HTTP response bytes, before do_POST unwinds.
+                time.sleep(0.005)
+
+        server.RequestHandlerClass._reply = delayed_post_write_reply
+        worker = server.run_background()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/v1/predict"
+            profile = PerformanceProfile(
+                name="slot_release_regression",
+                concurrency=4,
+                total_requests=24,
+                warmup_requests=2,
+                timeout_seconds=5.0,
+            )
+            evidence = benchmark_serving_performance(
+                url,
+                token="stress-token",
+                profile=profile,
+                inputs=[[1.0, 2.0, 3.0, 4.0]],
+                target_slo_p95_ms=250.0,
+            )
+            assert evidence.failures == 0
+            assert evidence.error_rate == 0.0
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+def test_overload_still_returns_503():
+    import threading
+
+    runtime = CPUInferenceRuntime(Linear(2, 1, seed=3))
+    entered = threading.Event()
+    release = threading.Event()
+    original_predict = runtime.predict_batched
+
+    def blocking_predict(inputs):
+        entered.set()
+        release.wait(timeout=5)
+        return original_predict(inputs)
+
+    runtime.predict_batched = blocking_predict
+    with CPUModelServer(runtime, api_token="busy-token", max_concurrent=1) as server:
+        worker = server.run_background()
+        first_result: list[tuple[int, dict]] = []
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            t = threading.Thread(
+                target=lambda: first_result.append(
+                    call(base + "/v1/predict", inputs={"inputs": [[1.0, 2.0]]}, token="busy-token")
+                )
+            )
+            t.start()
+            assert entered.wait(timeout=5)
+            status, body = call(
+                base + "/v1/predict", inputs={"inputs": [[1.0, 2.0]]}, token="busy-token"
+            )
+            assert status == 503
+            assert body == {"error": "busy"}
+            release.set()
+            t.join(timeout=5)
+            assert first_result and first_result[0][0] == 200
+        finally:
+            release.set()
+            server.shutdown()
+            worker.join(timeout=5)

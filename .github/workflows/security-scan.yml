@@ -2,9 +2,8 @@ name: Security & Supply Chain Scan
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
-    branches: ["**"]
   schedule:
     - cron: '0 4 * * 1'
   workflow_dispatch:
