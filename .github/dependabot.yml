@@ -28,6 +28,10 @@ updates:
       day: "monday"
       time: "04:00"
     open-pull-requests-limit: 5
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
     commit-message:
       prefix: "ci"
       include: "scope"
